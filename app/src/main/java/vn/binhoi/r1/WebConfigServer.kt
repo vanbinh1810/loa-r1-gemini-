@@ -297,7 +297,8 @@ function showTab(id, el){
   el.classList.add('active');
 }
 async function loadCfg(){
-  const r = await fetch('/api/config'); currentCfg = await r.json();
+  const r = await fetch('/api/config');
+  currentCfg = await r.json();
   document.getElementById('st').textContent = 'Trạng thái: ' + currentCfg.status;
   document.getElementById('nowPlaying').textContent = currentCfg.nowPlaying || 'Không có nhạc';
   document.getElementById('volRange').value = currentCfg.volume || 50;
@@ -309,24 +310,50 @@ async function loadCfg(){
   document.getElementById('tuyaRegion').value = currentCfg.tuyaRegion || 'us';
   document.getElementById('tuyaAccessId').value = currentCfg.tuyaAccessId || '';
   document.getElementById('tuyaAccessSecret').value = currentCfg.tuyaAccessSecret || '';
-  const box = document.getElementById('swList'); box.innerHTML = '';
+
+  const box = document.getElementById('swList');
+  box.innerHTML = '';
   currentCfg.switches.forEach((sw, idx) => {
-    const d = document.createElement('div'); d.className = 'row';
-    d.innerHTML = '<span class="sw-name">' + sw.name + ' (' + sw.dpCode + ')</span>' +
-      '<input style="flex:1" id="dev_' + idx + '" placeholder="Điền Device ID" value="' + (sw.deviceId || '') + '">' +
-      '<button class="green" onclick="testSw('' + sw.name + '','on')">Bật</button>' +
-      '<button class="red" onclick="testSw('' + sw.name + '','off')">Tắt</button>';
+    const d = document.createElement('div');
+    d.className = 'row';
+    const sp = document.createElement('span');
+    sp.className = 'sw-name';
+    sp.textContent = sw.name + ' (' + sw.dpCode + ')';
+    const inp = document.createElement('input');
+    inp.style.flex = '1';
+    inp.id = 'dev_' + idx;
+    inp.placeholder = 'Điền Device ID';
+    inp.value = sw.deviceId || '';
+    const bOn = document.createElement('button');
+    bOn.className = 'green';
+    bOn.textContent = 'Bật';
+    bOn.onclick = () => testSw(sw.name, 'on');
+    const bOff = document.createElement('button');
+    bOff.className = 'red';
+    bOff.textContent = 'Tắt';
+    bOff.onclick = () => testSw(sw.name, 'off');
+    d.append(sp, inp, bOn, bOff);
     box.appendChild(d);
   });
   renderAlarms(currentCfg.alarms || []);
 }
 function renderAlarms(list){
-  const box = document.getElementById('alarmList'); box.innerHTML = '';
-  if(!list.length){ box.innerHTML = '<div style="color:#94a3b8;font-size:13px">Chưa có báo thức nào.</div>'; return; }
+  const box = document.getElementById('alarmList');
+  box.innerHTML = '';
+  if(!list.length){
+    box.innerHTML = '<div style="color:#94a3b8;font-size:13px">Chưa có báo thức nào.</div>';
+    return;
+  }
   list.forEach(a => {
-    const d = document.createElement('div'); d.className = 'track';
-    d.innerHTML = '<span><b>' + a.timeText + '</b> — ' + a.label + '</span>' +
-      '<button class="red" onclick="delAlarm('' + a.id + '')">Xóa</button>';
+    const d = document.createElement('div');
+    d.className = 'track';
+    const sp = document.createElement('span');
+    sp.textContent = a.timeText + ' — ' + a.label;
+    const bDel = document.createElement('button');
+    bDel.className = 'red';
+    bDel.textContent = 'Xóa';
+    bDel.onclick = () => delAlarm(a.id);
+    d.append(sp, bDel);
     box.appendChild(d);
   });
 }
@@ -345,60 +372,88 @@ async function saveCfg(){
 }
 async function testSw(name, state){
   const r = await fetch('/api/switch', {method:'POST', body: JSON.stringify({name, state})});
-  const j = await r.json(); alert(j.result || j.error);
+  const j = await r.json();
+  alert(j.result || j.error);
 }
 async function sendChat(){
   const msg = document.getElementById('chatMsg').value;
   document.getElementById('chatReply').textContent = 'Đang hỏi Bình Ơi...';
   const r = await fetch('/api/chat', {method:'POST', body: JSON.stringify({message: msg})});
-  const j = await r.json(); document.getElementById('chatReply').textContent = 'Bình Ơi: ' + (j.reply || j.error);
+  const j = await r.json();
+  document.getElementById('chatReply').textContent = 'Bình Ơi: ' + (j.reply || j.error);
   loadCfg();
 }
 async function searchYt(){
   const q = document.getElementById('ytQuery').value;
-  const box = document.getElementById('ytResults'); box.innerHTML = '<div style="margin-top:8px;color:#94a3b8">Đang tìm nhạc trên YouTube...</div>';
+  const box = document.getElementById('ytResults');
+  box.innerHTML = '<div style="margin-top:8px;color:#94a3b8">Đang tìm nhạc trên YouTube...</div>';
   const r = await fetch('/api/music/search', {method:'POST', body: JSON.stringify({query: q})});
-  const j = await r.json(); box.innerHTML = '';
-  (j.items || []).forEach(it => {
-    const d = document.createElement('div'); d.className = 'track';
-    const safeTitle = (it.title || '').replace(/'/g, '');
-    const safeAuthor = (it.author || '').replace(/'/g, '');
-    d.innerHTML = '<div><b>' + it.title + '</b><div style="font-size:12px;color:#94a3b8">' + it.author + '</div></div>' +
-      '<button class="red" onclick="playYt('' + it.videoId + '','' + safeTitle + '','' + safeAuthor + '')">Phát</button>';
+  const j = await r.json();
+  box.innerHTML = '';
+  const items = j.items || [];
+  if(!items.length){
+    box.innerHTML = '<div style="margin-top:8px;color:#f87171">Không tìm thấy bài hát, bạn thử từ khóa khác.</div>';
+    return;
+  }
+  items.forEach(it => {
+    const d = document.createElement('div');
+    d.className = 'track';
+    const info = document.createElement('div');
+    const titleEl = document.createElement('b');
+    titleEl.textContent = it.title || '';
+    const authEl = document.createElement('div');
+    authEl.style.fontSize = '12px';
+    authEl.style.color = '#94a3b8';
+    authEl.textContent = it.author || '';
+    info.append(titleEl, authEl);
+    const btn = document.createElement('button');
+    btn.className = 'red';
+    btn.textContent = 'Phát';
+    btn.onclick = () => playYt(it.videoId, it.title, it.author);
+    d.append(info, btn);
     box.appendChild(d);
   });
 }
 async function playYt(videoId, title, author){
   document.getElementById('nowPlaying').textContent = 'Đang tải: ' + title + '...';
   const r = await fetch('/api/music/play', {method:'POST', body: JSON.stringify({videoId, title, author})});
-  const j = await r.json(); document.getElementById('nowPlaying').textContent = j.nowPlaying || j.result;
+  const j = await r.json();
+  document.getElementById('nowPlaying').textContent = j.nowPlaying || j.result;
 }
 async function musicCtrl(action){
   const r = await fetch('/api/music/control', {method:'POST', body: JSON.stringify({action})});
-  const j = await r.json(); document.getElementById('nowPlaying').textContent = j.nowPlaying || 'Không có nhạc';
+  const j = await r.json();
+  document.getElementById('nowPlaying').textContent = j.nowPlaying || 'Không có nhạc';
 }
 async function setVol(v){
   document.getElementById('volVal').textContent = v;
-  await fetch('/api/volume', {method:'POST', body: JSON.stringify({percent: parseInt(v)})});
+  await fetch('/api/volume', {method:'POST', body: JSON.stringify({percent: parseInt(v, 10)})});
 }
 async function addAlarm(){
-  const h = parseInt(document.getElementById('alHour').value) || 6;
-  const m = parseInt(document.getElementById('alMin').value) || 0;
+  const h = parseInt(document.getElementById('alHour').value, 10) || 6;
+  const m = parseInt(document.getElementById('alMin').value, 10) || 0;
   const l = document.getElementById('alLabel').value;
   const r = await fetch('/api/alarm/add', {method:'POST', body: JSON.stringify({hour: h, minute: m, label: l})});
-  const j = await r.json(); renderAlarms(j.alarms || []); alert(j.result);
+  const j = await r.json();
+  renderAlarms(j.alarms || []);
+  alert(j.result);
 }
 async function addTimer(){
-  const m = parseInt(document.getElementById('tmMin').value) || 15;
+  const m = parseInt(document.getElementById('tmMin').value, 10) || 15;
   const l = document.getElementById('tmLabel').value;
   const r = await fetch('/api/alarm/add', {method:'POST', body: JSON.stringify({minutes: m, label: l})});
-  const j = await r.json(); renderAlarms(j.alarms || []); alert(j.result);
+  const j = await r.json();
+  renderAlarms(j.alarms || []);
+  alert(j.result);
 }
 async function delAlarm(id){
   const r = await fetch('/api/alarm/delete', {method:'POST', body: JSON.stringify({id})});
-  const j = await r.json(); renderAlarms(j.alarms || []);
+  const j = await r.json();
+  renderAlarms(j.alarms || []);
 }
-async function triggerListen(){ await fetch('/api/listen', {method:'POST'}); }
+async function triggerListen(){
+  await fetch('/api/listen', {method:'POST'});
+}
 loadCfg();
 </script>
 </body>
