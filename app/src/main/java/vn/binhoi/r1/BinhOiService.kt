@@ -11,6 +11,8 @@ import android.media.MediaRecorder
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
+import org.conscrypt.Conscrypt
+import java.security.Security
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.KeywordSpotter
 import com.k2fsa.sherpa.onnx.KeywordSpotterConfig
@@ -45,6 +47,7 @@ class BinhOiService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        try { Security.insertProviderAt(Conscrypt.newProvider(), 1) } catch (_: Throwable) {}
         startForegroundCompat()
 
         configStore = ConfigStore(this)
@@ -80,6 +83,23 @@ class BinhOiService : Service() {
             },
             onSwitchAction = { name, state ->
                 try { tuyaClient.controlSwitch(name, state) } catch (e: Exception) { "Lỗi: ${e.message}" }
+            },
+            onTuyaSync = {
+                try {
+                    val synced = tuyaClient.syncDevicesFromSmartLife()
+                    if (synced.isEmpty()) "Không tìm thấy thiết bị nào trong tài khoản SmartLife (kiểm tra lại Region và Link App Account trên iot.tuya.com)."
+                    else {
+                        val cur = configStore.load()
+                        val merged = cur.switches.toMutableList()
+                        for (s in synced) {
+                            if (merged.none { it.deviceId == s.deviceId && it.dpCode == s.dpCode }) merged.add(s)
+                        }
+                        configStore.save(cur.copy(switches = merged))
+                        "Đã đồng bộ thêm ${synced.size} thiết bị từ app SmartLife!"
+                    }
+                } catch (e: Exception) {
+                    "Lỗi đồng bộ SmartLife: ${e.message}"
+                }
             },
             onTriggerListen = { manualTrigger.set(true) },
             statusProvider = { currentStatus }

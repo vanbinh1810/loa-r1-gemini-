@@ -46,4 +46,5 @@ android {
 
 dependencies {
     implementation(files("libs/sherpa-onnx.aar"))
+    implementation("org.conscrypt:conscrypt-android:2.5.2")
 }

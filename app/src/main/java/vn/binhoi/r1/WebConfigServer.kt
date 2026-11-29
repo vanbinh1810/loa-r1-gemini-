@@ -15,6 +15,7 @@ class WebConfigServer(
     private val onConfigUpdated: () -> Unit,
     private val onChat: (String) -> String,
     private val onSwitchAction: (String, String) -> String,
+    private val onTuyaSync: () -> String,
     private val onTriggerListen: () -> Unit,
     private val statusProvider: () -> String
 ) {
@@ -101,6 +102,10 @@ class WebConfigServer(
                     val reply = onChat(msg)
                     sendResp(socket, "application/json; charset=utf-8", JSONObject().put("reply", reply).toString())
                 }
+                method == "POST" && path == "/api/tuya/sync" -> {
+                    val msg = onTuyaSync()
+                    sendResp(socket, "application/json; charset=utf-8", JSONObject().put("result", msg).toString())
+                }
                 method == "POST" && path == "/api/switch" -> {
                     val j = JSONObject(body)
                     val res = onSwitchAction(j.optString("name", ""), j.optString("state", "on"))
@@ -117,7 +122,7 @@ class WebConfigServer(
                     tracks.forEach {
                         arr.put(JSONObject().put("videoId", it.videoId).put("title", it.title).put("author", it.author).put("duration", it.durationSec))
                     }
-                    sendResp(socket, "application/json; charset=utf-8", JSONObject().put("items", arr).toString())
+                    sendResp(socket, "application/json; charset=utf-8", JSONObject().put("items", arr).put("error", music.lastError).toString())
                 }
                 method == "POST" && path == "/api/music/play" -> {
                     val j = JSONObject(body)
@@ -242,7 +247,8 @@ button.green{background:#16a34a}button.red{background:#dc2626}button.gray{backgr
 
   <div id="panel_home" class="panel">
     <div class="card">
-      <h2>Điều khiển 8 công tắc SmartLife — Nhóm Tiệm</h2>
+      <h2>Điều khiển công tắc SmartLife — Nhóm Tiệm</h2>
+      <div class="row"><button class="green" onclick="syncSmartLife()">Tự động đồng bộ từ app SmartLife</button><span style="font-size:12px;color:#94a3b8">(Cần điền Tuya Access ID & Secret ở tab Hệ Thống trước)</span></div>
       <div id="swList"></div>
       <button onclick="saveCfg()" style="margin-top:10px">Lưu danh sách Device ID</button>
     </div>
@@ -392,7 +398,7 @@ async function searchYt(){
   box.innerHTML = '';
   const items = j.items || [];
   if(!items.length){
-    box.innerHTML = '<div style="margin-top:8px;color:#f87171">Không tìm thấy bài hát, bạn thử từ khóa khác.</div>';
+    box.innerHTML = '<div style="margin-top:8px;color:#f87171">Không tìm thấy bài hát' + (j.error ? ' (' + j.error + ')' : '') + '</div>';
     return;
   }
   items.forEach(it => {
@@ -450,6 +456,12 @@ async function delAlarm(id){
   const r = await fetch('/api/alarm/delete', {method:'POST', body: JSON.stringify({id})});
   const j = await r.json();
   renderAlarms(j.alarms || []);
+}
+async function syncSmartLife(){
+  const r = await fetch('/api/tuya/sync', {method:'POST', body:'{}'});
+  const j = await r.json();
+  alert(j.result || j.error);
+  loadCfg();
 }
 async function triggerListen(){
   await fetch('/api/listen', {method:'POST'});

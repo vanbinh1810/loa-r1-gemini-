@@ -48,7 +48,15 @@ data class AppConfig(
 }
 
 class ConfigStore(context: Context) {
-    private val file: File = File(context.filesDir, "binh_oi_config.json")
+    private val file: File = run {
+        val ext = File("/sdcard/binh_oi_config.json")
+        try {
+            if (ext.exists() || ext.parentFile?.canWrite() == true) ext
+            else File(context.filesDir, "binh_oi_config.json")
+        } catch (_: Exception) {
+            File(context.filesDir, "binh_oi_config.json")
+        }
+    }
 
     @Synchronized
     fun load(): AppConfig {

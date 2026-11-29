@@ -149,4 +149,28 @@ class TuyaSmartLifeClient(private val configProvider: () -> AppConfig) {
     }
 
     fun listSwitches(): String = "Các thiết bị tại Tiệm gồm: ${configProvider().switches.joinToString(", ") { it.name }}."
+
+    fun syncDevicesFromSmartLife(): List<SwitchDevice> {
+        val resp = try {
+            request("GET", "/v2.0/cloud/thing/device?page_size=20")
+        } catch (_: Exception) {
+            request("GET", "/v1.0/devices?page_no=1&page_size=20")
+        }
+        val arr = resp.optJSONArray("result") ?: JSONArray()
+        val found = mutableListOf<SwitchDevice>()
+        for (i in 0 until arr.length()) {
+            val d = arr.getJSONObject(i)
+            val id = d.optString("id", "")
+            val name = d.optString("customName", "").ifBlank { d.optString("name", "Thiết bị") }
+            val category = d.optString("category", "")
+            if (id.isBlank()) continue
+            val dp = when {
+                category in listOf("dj", "dd", "fwd", "xdd") -> "switch_led"
+                else -> "switch_1"
+            }
+            val brightDp = if (dp == "switch_led") "bright_value_v2" else ""
+            found.add(SwitchDevice(name, listOf(name.lowercase(Locale.ROOT)), id, dp, brightDp))
+        }
+        return found
+    }
 }
