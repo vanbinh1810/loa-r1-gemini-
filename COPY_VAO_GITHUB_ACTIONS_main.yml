@@ -35,9 +35,9 @@ jobs:
           curl -fSL "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2" -o tmp_kws/kws.tar.bz2
           tar -xjf tmp_kws/kws.tar.bz2 -C tmp_kws
           MODEL_DIR=$(find tmp_kws -maxdepth 1 -type d -name "sherpa-onnx-kws-*" | head -n 1)
-          cp "$MODEL_DIR"/encoder-*.int8.onnx app/src/main/assets/kws/encoder.onnx
-          cp "$MODEL_DIR"/decoder-*.onnx app/src/main/assets/kws/decoder.onnx
-          cp "$MODEL_DIR"/joiner-*.int8.onnx app/src/main/assets/kws/joiner.onnx
+          cp "$(ls "$MODEL_DIR"/encoder-*.int8.onnx | head -n 1)" app/src/main/assets/kws/encoder.onnx
+          cp "$(ls "$MODEL_DIR"/decoder-*.onnx | head -n 1)" app/src/main/assets/kws/decoder.onnx
+          cp "$(ls "$MODEL_DIR"/joiner-*.int8.onnx | head -n 1)" app/src/main/assets/kws/joiner.onnx
           cp "$MODEL_DIR"/tokens.txt app/src/main/assets/kws/tokens.txt
           cp "$MODEL_DIR"/bpe.model app/src/main/assets/kws/bpe.model
           python3 scripts/make_keywords.py
