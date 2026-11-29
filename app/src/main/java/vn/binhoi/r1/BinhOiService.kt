@@ -87,18 +87,14 @@ class BinhOiService : Service() {
             onTuyaSync = {
                 try {
                     val synced = tuyaClient.syncDevicesFromSmartLife()
-                    if (synced.isEmpty()) "Không tìm thấy thiết bị nào trong tài khoản SmartLife (kiểm tra lại Region và Link App Account trên iot.tuya.com)."
+                    if (synced.isEmpty()) "Đăng nhập Smart Life thành công nhưng không thấy thiết bị nào trong tài khoản."
                     else {
                         val cur = configStore.load()
-                        val merged = cur.switches.toMutableList()
-                        for (s in synced) {
-                            if (merged.none { it.deviceId == s.deviceId && it.dpCode == s.dpCode }) merged.add(s)
-                        }
-                        configStore.save(cur.copy(switches = merged))
-                        "Đã đồng bộ thêm ${synced.size} thiết bị từ app SmartLife!"
+                        configStore.save(cur.copy(switches = synced))
+                        "Đã liên kết tài khoản Smart Life và tải về ${synced.size} thiết bị thành công!"
                     }
                 } catch (e: Exception) {
-                    "Lỗi đồng bộ SmartLife: ${e.message}"
+                    "Lỗi liên kết Smart Life: ${e.message}"
                 }
             },
             onTriggerListen = { manualTrigger.set(true) },

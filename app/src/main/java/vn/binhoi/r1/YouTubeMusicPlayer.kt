@@ -3,13 +3,18 @@ package vn.binhoi.r1
 import android.content.Context
 import android.media.AudioManager
 import android.media.MediaPlayer
-import org.json.JSONArray
-import org.json.JSONObject
-import java.io.OutputStreamWriter
+import org.schabi.newpipe.extractor.NewPipe
+import org.schabi.newpipe.extractor.ServiceList
+import org.schabi.newpipe.extractor.downloader.Downloader
+import org.schabi.newpipe.extractor.downloader.Request
+import org.schabi.newpipe.extractor.downloader.Response
+import org.schabi.newpipe.extractor.localization.Localization
+import org.schabi.newpipe.extractor.stream.StreamInfo
+import org.schabi.newpipe.extractor.stream.StreamInfoItem
+import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.ServerSocket
 import java.net.URL
-import java.net.URLEncoder
 import java.util.concurrent.Executors
 
 data class TrackItem(
@@ -19,18 +24,36 @@ data class TrackItem(
     val durationSec: Int
 )
 
-class YouTubeMusicPlayer(private val context: Context) {
-    private val pipedInstances = listOf(
-        "https://api.piped.private.coffee",
-        "https://pipedapi.kavin.rocks",
-        "https://pipedapi.adminforge.de"
-    )
-    private val invidiousInstances = listOf(
-        "https://inv.nadeko.net",
-        "https://invidious.nerdvpn.de",
-        "https://yt.artemislena.eu"
-    )
+private class SimpleHttpDownloader : Downloader() {
+    override fun execute(request: Request): Response {
+        val conn = (URL(request.url()).openConnection() as HttpURLConnection).apply {
+            requestMethod = request.httpMethod()
+            connectTimeout = 12000
+            readTimeout = 15000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36")
+            for ((k, vals) in request.headers()) {
+                for (v in vals) addRequestProperty(k, v)
+            }
+            val data = request.dataToSend()
+            if (data != null && data.isNotEmpty()) {
+                doOutput = true
+                outputStream.use { os: OutputStream -> os.write(data) }
+            }
+        }
+        val code = conn.responseCode
+        val msg = conn.responseMessage ?: ""
+        val stream = if (code in 200..399) conn.inputStream else conn.errorStream
+        val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+        val respHeaders = mutableMapOf<String, List<String>>()
+        for ((k, v) in conn.headerFields) {
+            if (k != null && v != null) respHeaders[k] = v
+        }
+        return Response(code, msg, respHeaders, body, conn.url.toString())
+    }
+}
 
+class YouTubeMusicPlayer(private val context: Context) {
     private var mediaPlayer: MediaPlayer? = null
     private var proxySocket: ServerSocket? = null
     private val proxyPool = Executors.newCachedThreadPool()
@@ -40,6 +63,13 @@ class YouTubeMusicPlayer(private val context: Context) {
     @Volatile var isPlaying: Boolean = false
     @Volatile var lastError: String = ""
     private var pausedForTts: Boolean = false
+
+    init {
+        try {
+            NewPipe.init(SimpleHttpDownloader(), Localization("vi", "VN"))
+        } catch (_: Throwable) {
+        }
+    }
 
     private fun startLocalAudioProxy(): Int {
         proxySocket?.let { if (!it.isClosed) return it.localPort }
@@ -72,10 +102,10 @@ class YouTubeMusicPlayer(private val context: Context) {
             val target = proxyTargetUrl
             if (target.isBlank()) { client.close(); return }
             val conn = (URL(target).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 10000
+                connectTimeout = 12000
                 readTimeout = 20000
                 instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)")
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
                 if (rangeHeader != null) setRequestProperty("Range", rangeHeader)
             }
             val code = conn.responseCode
@@ -104,198 +134,43 @@ class YouTubeMusicPlayer(private val context: Context) {
         }
     }
 
-    private fun httpGet(urlStr: String, timeoutMs: Int = 8000): String? {
-        return try {
-            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                connectTimeout = timeoutMs
-                readTimeout = timeoutMs
-                setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
-            }
-            if (conn.responseCode !in 200..299) {
-                lastError = "HTTP ${conn.responseCode} from $urlStr"
-                return null
-            }
-            conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-        } catch (e: Exception) {
-            lastError = "${e.javaClass.simpleName}: ${e.message}"
-            null
-        }
-    }
-
-    private fun httpPostJson(urlStr: String, body: String, userAgent: String, timeoutMs: Int = 9000): String? {
-        return try {
-            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = timeoutMs
-                readTimeout = timeoutMs
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                setRequestProperty("User-Agent", userAgent)
-                doOutput = true
-                OutputStreamWriter(outputStream, Charsets.UTF_8).use { it.write(body) }
-            }
-            if (conn.responseCode !in 200..299) {
-                lastError = "HTTP ${conn.responseCode} from $urlStr"
-                return null
-            }
-            conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-        } catch (e: Exception) {
-            lastError = "${e.javaClass.simpleName}: ${e.message}"
-            null
-        }
-    }
-
     fun search(query: String, limit: Int = 8): List<TrackItem> {
         lastError = ""
-        val ytRes = searchYouTubeInnerTube(query, limit)
-        if (ytRes.isNotEmpty()) return ytRes
-
-        val q = URLEncoder.encode(query.trim(), "UTF-8")
-        for (base in invidiousInstances) {
-            val body = httpGet("$base/api/v1/search?q=$q&type=video") ?: continue
-            try {
-                val arr = JSONArray(body)
-                val results = mutableListOf<TrackItem>()
-                for (i in 0 until minOf(arr.length(), limit)) {
-                    val o = arr.getJSONObject(i)
-                    val vid = o.optString("videoId", "")
+        return try {
+            val extractor = ServiceList.YouTube.getSearchExtractor(query)
+            extractor.fetchPage()
+            val out = mutableListOf<TrackItem>()
+            for (item in extractor.initialPage.items) {
+                if (item is StreamInfoItem) {
+                    val vid = item.url.substringAfter("v=").substringBefore("&")
                     if (vid.isNotBlank()) {
-                        results.add(TrackItem(vid, o.optString("title", "Không rõ"), o.optString("author", ""), o.optInt("lengthSeconds", 0)))
+                        out.add(TrackItem(vid, item.name ?: "Không rõ", item.uploaderName ?: "YouTube", item.duration.toInt()))
+                        if (out.size >= limit) break
                     }
-                }
-                if (results.isNotEmpty()) return results
-            } catch (_: Exception) {}
-        }
-        for (base in pipedInstances) {
-            val body = httpGet("$base/search?q=$q&filter=music_songs") ?: continue
-            try {
-                val items = JSONObject(body).optJSONArray("items") ?: continue
-                val results = mutableListOf<TrackItem>()
-                for (i in 0 until minOf(items.length(), limit)) {
-                    val o = items.getJSONObject(i)
-                    val vid = o.optString("url", "").substringAfter("v=").substringBefore("&")
-                    if (vid.isNotBlank()) {
-                        results.add(TrackItem(vid, o.optString("title", "Không rõ"), o.optString("uploaderName", ""), o.optInt("duration", 0)))
-                    }
-                }
-                if (results.isNotEmpty()) return results
-            } catch (_: Exception) {}
-        }
-        return emptyList()
-    }
-
-    private fun searchYouTubeInnerTube(query: String, limit: Int): List<TrackItem> {
-        val payload = JSONObject()
-            .put("query", query)
-            .put("context", JSONObject().put("client", JSONObject()
-                .put("clientName", "WEB")
-                .put("clientVersion", "2.20250101.00.00")
-                .put("hl", "vi")
-                .put("gl", "VN")))
-            .toString()
-        val body = httpPostJson(
-            "https://www.youtube.com/youtubei/v1/search?prettyPrint=false",
-            payload,
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-        ) ?: return emptyList()
-
-        val out = mutableListOf<TrackItem>()
-        val seen = HashSet<String>()
-        try {
-            collectVideoRenderers(JSONObject(body), out, seen, limit)
-        } catch (e: Exception) {
-            lastError = "Parse YT: ${e.message}"
-        }
-        return out
-    }
-
-    private fun collectVideoRenderers(node: Any?, out: MutableList<TrackItem>, seen: HashSet<String>, limit: Int) {
-        if (out.size >= limit || node == null) return
-        when (node) {
-            is JSONObject -> {
-                if (node.has("videoRenderer")) {
-                    val vr = node.optJSONObject("videoRenderer")
-                    if (vr != null) {
-                        val vid = vr.optString("videoId", "")
-                        val runs = vr.optJSONObject("title")?.optJSONArray("runs")
-                        val title = runs?.optJSONObject(0)?.optString("text", "") ?: ""
-                        val author = vr.optJSONObject("ownerText")?.optJSONArray("runs")?.optJSONObject(0)?.optString("text", "YouTube") ?: "YouTube"
-                        if (vid.length == 11 && title.isNotBlank() && seen.add(vid)) {
-                            out.add(TrackItem(vid, title, author, 0))
-                            if (out.size >= limit) return
-                        }
-                    }
-                }
-                val keys = node.keys()
-                while (keys.hasNext() && out.size < limit) {
-                    collectVideoRenderers(node.opt(keys.next()), out, seen, limit)
                 }
             }
-            is JSONArray -> {
-                for (i in 0 until node.length()) {
-                    if (out.size >= limit) break
-                    collectVideoRenderers(node.opt(i), out, seen, limit)
-                }
-            }
+            out
+        } catch (e: Throwable) {
+            lastError = "${e.javaClass.simpleName}: ${e.message}"
+            emptyList()
         }
     }
 
     private fun resolveAudioUrl(videoId: String): String? {
-        val clients = listOf(
-            Triple("IOS", "19.29.1", "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)"),
-            Triple("ANDROID_VR", "1.60.19", "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip")
-        )
-        for ((cName, cVer, ua) in clients) {
-            val payload = JSONObject()
-                .put("videoId", videoId)
-                .put("contentCheckOk", true)
-                .put("racyCheckOk", true)
-                .put("context", JSONObject().put("client", JSONObject()
-                    .put("clientName", cName)
-                    .put("clientVersion", cVer)
-                    .put("hl", "vi")
-                    .put("gl", "VN")))
-                .toString()
-            val ytBody = httpPostJson("https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false", payload, ua) ?: continue
-            try {
-                val streaming = JSONObject(ytBody).optJSONObject("streamingData") ?: continue
-                val adaptive = streaming.optJSONArray("adaptiveFormats")
-                if (adaptive != null) {
-                    for (i in 0 until adaptive.length()) {
-                        val f = adaptive.getJSONObject(i)
-                        val url = f.optString("url", "")
-                        if (url.isNotBlank() && f.optString("mimeType", "").startsWith("audio/mp4")) return url
-                    }
-                }
-                val formats = streaming.optJSONArray("formats")
-                if (formats != null && formats.length() > 0) {
-                    val u = formats.getJSONObject(0).optString("url", "")
-                    if (u.isNotBlank()) return u
-                }
-            } catch (_: Exception) {}
+        return try {
+            val info = StreamInfo.getInfo(ServiceList.YouTube, "https://www.youtube.com/watch?v=$videoId")
+            val audioStreams = info.audioStreams
+            // Prefer m4a (audio/mp4) for Android 5.1 MediaPlayer compatibility
+            val m4a = audioStreams.firstOrNull { it.format?.mimeType?.contains("mp4", true) == true && !it.content.isNullOrBlank() }
+            if (m4a != null) return m4a.content
+            val anyAudio = audioStreams.firstOrNull { !it.content.isNullOrBlank() }
+            if (anyAudio != null) return anyAudio.content
+            val muxed = info.videoStreams.firstOrNull { !it.content.isNullOrBlank() }
+            muxed?.content
+        } catch (e: Throwable) {
+            lastError = "${e.javaClass.simpleName}: ${e.message}"
+            null
         }
-        for (base in invidiousInstances) {
-            val body = httpGet("$base/api/v1/videos/$videoId", 8000) ?: continue
-            try {
-                val formats = JSONObject(body).optJSONArray("adaptiveFormats") ?: continue
-                for (i in 0 until formats.length()) {
-                    val f = formats.getJSONObject(i)
-                    val url = f.optString("url", "")
-                    if (url.isNotBlank() && f.optString("type", "").startsWith("audio/mp4")) return url
-                }
-            } catch (_: Exception) {}
-        }
-        for (base in pipedInstances) {
-            val body = httpGet("$base/streams/$videoId", 8000) ?: continue
-            try {
-                val streams = JSONObject(body).optJSONArray("audioStreams") ?: continue
-                for (i in 0 until streams.length()) {
-                    val s = streams.getJSONObject(i)
-                    val url = s.optString("url", "")
-                    if (url.isNotBlank() && s.optString("mimeType", "").contains("audio/mp4")) return url
-                }
-            } catch (_: Exception) {}
-        }
-        return null
     }
 
     fun searchAndPlay(query: String): String {
@@ -307,6 +182,7 @@ class YouTubeMusicPlayer(private val context: Context) {
 
     @Synchronized
     fun playById(videoId: String, title: String, author: String = ""): String {
+        lastError = ""
         val audioUrl = resolveAudioUrl(videoId)
             ?: return "Không lấy được luồng nhạc cho bài $title ($lastError)."
         stop()

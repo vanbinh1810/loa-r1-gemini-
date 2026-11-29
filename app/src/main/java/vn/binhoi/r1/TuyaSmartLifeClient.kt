@@ -5,22 +5,19 @@ import org.json.JSONObject
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
-import java.security.MessageDigest
+import java.net.URLEncoder
 import java.text.Normalizer
 import java.util.Locale
-import javax.crypto.Mac
-import javax.crypto.spec.SecretKeySpec
 
 class TuyaSmartLifeClient(private val configProvider: () -> AppConfig) {
-    private var cachedToken: String? = null
+    private var accessToken: String? = null
     private var tokenExpireAtMs: Long = 0L
+    private var activeRegion: String = "us"
 
     private fun baseUrl(region: String): String = when (region.lowercase(Locale.ROOT)) {
-        "us" -> "https://openapi.tuyaus.com"
-        "eu" -> "https://openapi.tuyaeu.com"
-        "cn" -> "https://openapi.tuyacn.com"
-        "in" -> "https://openapi.tuyain.com"
-        else -> "https://openapi-sg.iotbing.com"
+        "eu" -> "https://px1.tuyaeu.com"
+        "cn" -> "https://px1.tuyacn.com"
+        else -> "https://px1.tuyaus.com"
     }
 
     private fun normalizeVi(text: String): String {
@@ -30,63 +27,93 @@ class TuyaSmartLifeClient(private val configProvider: () -> AppConfig) {
             .replace(Regex("\\s+"), " ")
     }
 
-    private fun sha256Hex(data: String): String {
-        val md = MessageDigest.getInstance("SHA-256")
-        return md.digest(data.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
-    }
-
-    private fun hmacSha256Hex(secret: String, payload: String): String {
-        val mac = Mac.getInstance("HmacSHA256")
-        mac.init(SecretKeySpec(secret.toByteArray(Charsets.UTF_8), "HmacSHA256"))
-        return mac.doFinal(payload.toByteArray(Charsets.UTF_8)).joinToString("") { "%02X".format(it) }
-    }
-
-    private fun request(method: String, urlPath: String, body: String? = null, useToken: Boolean = true): JSONObject {
-        val cfg = configProvider()
-        if (cfg.tuyaAccessId.isBlank() || cfg.tuyaAccessSecret.isBlank()) {
-            throw IllegalStateException("Chưa nhập Tuya Access ID hoặc Access Secret.")
+    @Synchronized
+    fun loginAndGetToken(forceRefresh: Boolean = false): String {
+        val now = System.currentTimeMillis()
+        val existing = accessToken
+        if (!forceRefresh && !existing.isNullOrEmpty() && now < tokenExpireAtMs - 120_000L) {
+            return existing
         }
-        val token = if (useToken) getToken() else ""
-        val bodyStr = body ?: ""
-        val ts = System.currentTimeMillis().toString()
-        val stringToSign = "${method.uppercase(Locale.ROOT)}\n${sha256Hex(bodyStr)}\n\n$urlPath"
-        val sign = hmacSha256Hex(cfg.tuyaAccessSecret, "${cfg.tuyaAccessId}$token$ts$stringToSign")
+        val cfg = configProvider()
+        if (cfg.smartLifeUser.isBlank() || cfg.smartLifePass.isBlank()) {
+            throw IllegalStateException("Chưa nhập Email/SĐT và Mật khẩu tài khoản Smart Life.")
+        }
 
-        val conn = (URL(baseUrl(cfg.tuyaRegion) + urlPath).openConnection() as HttpURLConnection).apply {
-            requestMethod = method.uppercase(Locale.ROOT)
-            connectTimeout = 8000
-            readTimeout = 8000
-            setRequestProperty("client_id", cfg.tuyaAccessId)
-            setRequestProperty("sign", sign)
-            setRequestProperty("t", ts)
-            setRequestProperty("sign_method", "HMAC-SHA256")
-            if (useToken) setRequestProperty("access_token", token)
-            if (body != null) {
-                setRequestProperty("Content-Type", "application/json")
-                doOutput = true
-                OutputStreamWriter(outputStream, Charsets.UTF_8).use { it.write(bodyStr) }
+        val regionsToTry = listOf(cfg.smartLifeRegion, "us", "eu", "cn").distinct()
+        var lastErr = ""
+        for (reg in regionsToTry) {
+            try {
+                val form = "userName=" + URLEncoder.encode(cfg.smartLifeUser, "UTF-8") +
+                    "&password=" + URLEncoder.encode(cfg.smartLifePass, "UTF-8") +
+                    "&countryCode=" + URLEncoder.encode(cfg.smartLifeCountry, "UTF-8") +
+                    "&bizType=smart_life&from=tuya"
+                val conn = (URL("${baseUrl(reg)}/homeassistant/auth.do").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 9000
+                    readTimeout = 9000
+                    setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+                    doOutput = true
+                    OutputStreamWriter(outputStream, Charsets.UTF_8).use { it.write(form) }
+                }
+                val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
+                val text = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val json = JSONObject(text)
+                if (json.has("access_token")) {
+                    val tk = json.getString("access_token")
+                    val exp = json.optLong("expires_in", 864000L)
+                    accessToken = tk
+                    tokenExpireAtMs = now + exp * 1000L
+                    activeRegion = reg
+                    return tk
+                } else {
+                    lastErr = json.optString("errorMsg", text)
+                }
+            } catch (e: Exception) {
+                lastErr = e.message ?: e.toString()
             }
+        }
+        throw IllegalStateException("Đăng nhập Smart Life thất bại: $lastErr (Nếu bạn đăng nhập Smart Life bằng Google/Apple, hãy vào app Smart Life -> Tôi -> Cài đặt -> Tài khoản & bảo mật -> Đặt mật khẩu trước).")
+    }
+
+    private fun callSkill(namespace: String, name: String, extraPayload: JSONObject = JSONObject()): JSONObject {
+        val token = loginAndGetToken()
+        val payload = JSONObject(extraPayload.toString()).put("accessToken", token)
+        val req = JSONObject()
+            .put("header", JSONObject().put("name", name).put("namespace", namespace).put("payloadVersion", 1))
+            .put("payload", payload)
+        val conn = (URL("${baseUrl(activeRegion)}/homeassistant/skill").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 9000
+            readTimeout = 9000
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            doOutput = true
+            OutputStreamWriter(outputStream, Charsets.UTF_8).use { it.write(req.toString()) }
         }
         val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
         val text = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
         val json = JSONObject(text)
-        if (!json.optBoolean("success", false)) {
-            throw IllegalStateException("Tuya API báo lỗi: ${json.optString("msg", text)}")
+        val code = json.optJSONObject("header")?.optString("code", "") ?: ""
+        if (code != "SUCCESS") {
+            throw IllegalStateException("Smart Life trả về lỗi ($code): $text")
         }
         return json
     }
 
-    private fun getToken(): String {
-        val now = System.currentTimeMillis()
-        val existing = cachedToken
-        if (!existing.isNullOrEmpty() && now < tokenExpireAtMs - 60_000L) return existing
-        val resp = request("GET", "/v1.0/token?grant_type=1", useToken = false)
-        val res = resp.getJSONObject("result")
-        val tk = res.getString("access_token")
-        val expireSec = res.optLong("expire_time", 7200L)
-        cachedToken = tk
-        tokenExpireAtMs = now + expireSec * 1000L
-        return tk
+    fun syncDevicesFromSmartLife(): List<SwitchDevice> {
+        loginAndGetToken(forceRefresh = true)
+        val resp = callSkill("Discovery", "Discovery")
+        val arr = resp.optJSONObject("payload")?.optJSONArray("devices") ?: JSONArray()
+        val found = mutableListOf<SwitchDevice>()
+        for (i in 0 until arr.length()) {
+            val d = arr.getJSONObject(i)
+            val id = d.optString("id", "")
+            val name = d.optString("name", "").trim()
+            val devType = d.optString("dev_type", "switch")
+            if (id.isBlank() || name.isBlank()) continue
+            val brightDp = if (devType == "light") "brightness" else ""
+            found.add(SwitchDevice(name = name, aliases = listOf(name.lowercase(Locale.ROOT)), deviceId = id, dpCode = devType, brightnessDp = brightDp))
+        }
+        return found
     }
 
     private fun findSwitch(spokenName: String): Pair<SwitchDevice?, List<String>> {
@@ -106,71 +133,37 @@ class TuyaSmartLifeClient(private val configProvider: () -> AppConfig) {
 
     fun controlSwitch(deviceName: String, state: String): String {
         val (sw, names) = findSwitch(deviceName)
-        if (sw == null) return "Không tìm thấy công tắc $deviceName. Hiện có: ${names.joinToString(", ")}."
-        if (sw.deviceId.isBlank()) return "Thiết bị ${sw.name} chưa điền Device ID."
+        if (sw == null) return "Không tìm thấy thiết bị $deviceName trong Smart Life. Hiện có: ${names.joinToString(", ")}."
         val norm = normalizeVi(state)
         val value = when (norm) {
-            "on", "bat", "mo", "true", "1" -> true
-            "off", "tat", "dong", "false", "0" -> false
-            else -> return "Trạng thái không hợp lệ, chỉ hỗ trợ bật hoặc tắt."
+            "on", "bat", "mo", "true", "1" -> 1
+            "off", "tat", "dong", "false", "0" -> 0
+            else -> return "Chỉ hỗ trợ bật hoặc tắt."
         }
-        val cmd = JSONObject().put("commands", JSONArray().put(JSONObject().put("code", sw.dpCode).put("value", value)))
-        request("POST", "/v1.0/iot-03/devices/${sw.deviceId}/commands", cmd.toString())
-        return "Đã ${if (value) "bật" else "tắt"} ${sw.name} rồi."
+        callSkill("control", "turnOnOff", JSONObject().put("devId", sw.deviceId).put("value", value))
+        return "Đã ${if (value == 1) "bật" else "tắt"} ${sw.name} rồi."
     }
 
     fun setBrightness(deviceName: String, percent: Int): String {
         val (sw, names) = findSwitch(deviceName)
         if (sw == null) return "Không tìm thấy đèn $deviceName. Hiện có: ${names.joinToString(", ")}."
-        if (sw.brightnessDp.isBlank()) return "${sw.name} không hỗ trợ chỉnh độ sáng."
-        if (sw.deviceId.isBlank()) return "Thiết bị ${sw.name} chưa điền Device ID."
         val pct = percent.coerceIn(1, 100)
-        val tuyaVal = (pct * 10).coerceIn(10, 1000)
-        val cmds = JSONArray()
-            .put(JSONObject().put("code", sw.dpCode).put("value", true))
-            .put(JSONObject().put("code", sw.brightnessDp).put("value", tuyaVal))
-        request("POST", "/v1.0/iot-03/devices/${sw.deviceId}/commands", JSONObject().put("commands", cmds).toString())
+        callSkill("control", "brightnessSet", JSONObject().put("devId", sw.deviceId).put("value", pct))
         return "Đã chỉnh độ sáng ${sw.name} lên $pct phần trăm."
     }
 
     fun getStatus(deviceName: String): String {
         val (sw, names) = findSwitch(deviceName)
         if (sw == null) return "Không tìm thấy thiết bị $deviceName. Hiện có: ${names.joinToString(", ")}."
-        if (sw.deviceId.isBlank()) return "Thiết bị ${sw.name} chưa điền Device ID."
-        val resp = request("GET", "/v1.0/iot-03/devices/${sw.deviceId}/status")
-        val arr = resp.optJSONArray("result") ?: JSONArray()
-        for (i in 0 until arr.length()) {
-            val item = arr.getJSONObject(i)
-            if (item.optString("code") == sw.dpCode) {
-                return "${sw.name} hiện đang ${if (item.optBoolean("value")) "bật" else "tắt"}."
-            }
-        }
-        return "Không đọc được trạng thái của ${sw.name}."
+        val resp = callSkill("query", "QueryDevice", JSONObject().put("devId", sw.deviceId))
+        val data = resp.optJSONObject("payload")?.optJSONObject("data")
+        val state = data?.optBoolean("state", false) ?: false
+        return "${sw.name} hiện đang ${if (state) "bật" else "tắt"}."
     }
 
-    fun listSwitches(): String = "Các thiết bị tại Tiệm gồm: ${configProvider().switches.joinToString(", ") { it.name }}."
-
-    fun syncDevicesFromSmartLife(): List<SwitchDevice> {
-        val resp = try {
-            request("GET", "/v2.0/cloud/thing/device?page_size=20")
-        } catch (_: Exception) {
-            request("GET", "/v1.0/devices?page_no=1&page_size=20")
-        }
-        val arr = resp.optJSONArray("result") ?: JSONArray()
-        val found = mutableListOf<SwitchDevice>()
-        for (i in 0 until arr.length()) {
-            val d = arr.getJSONObject(i)
-            val id = d.optString("id", "")
-            val name = d.optString("customName", "").ifBlank { d.optString("name", "Thiết bị") }
-            val category = d.optString("category", "")
-            if (id.isBlank()) continue
-            val dp = when {
-                category in listOf("dj", "dd", "fwd", "xdd") -> "switch_led"
-                else -> "switch_1"
-            }
-            val brightDp = if (dp == "switch_led") "bright_value_v2" else ""
-            found.add(SwitchDevice(name, listOf(name.lowercase(Locale.ROOT)), id, dp, brightDp))
-        }
-        return found
+    fun listSwitches(): String {
+        val names = configProvider().switches.map { it.name }
+        if (names.isEmpty()) return "Chưa đồng bộ thiết bị nào từ tài khoản Smart Life."
+        return "Các thiết bị Smart Life hiện có: ${names.joinToString(", ")}."
     }
 }

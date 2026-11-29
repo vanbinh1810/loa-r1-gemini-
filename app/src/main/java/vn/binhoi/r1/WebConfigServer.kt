@@ -247,10 +247,23 @@ button.green{background:#16a34a}button.red{background:#dc2626}button.gray{backgr
 
   <div id="panel_home" class="panel">
     <div class="card">
-      <h2>Điều khiển công tắc SmartLife — Nhóm Tiệm</h2>
-      <div class="row"><button class="green" onclick="syncSmartLife()">Tự động đồng bộ từ app SmartLife</button><span style="font-size:12px;color:#94a3b8">(Cần điền Tuya Access ID & Secret ở tab Hệ Thống trước)</span></div>
+      <h2>Liên kết trực tiếp tài khoản App Smart Life</h2>
+      <label>Email hoặc Số điện thoại đăng nhập App Smart Life</label>
+      <input id="smartLifeUser" placeholder="Ví dụ: email@gmail.com hoặc 09xxxxxxxx">
+      <label>Mật khẩu App Smart Life</label>
+      <input id="smartLifePass" type="password" placeholder="Mật khẩu tài khoản Smart Life">
+      <div class="row" style="margin-top:8px">
+        <div style="width:120px"><label>Mã quốc gia</label><input id="smartLifeCountry" value="84"></div>
+        <div style="flex:1"><label>Khu vực máy chủ</label><select id="smartLifeRegion"><option value="us">us (Mỹ / Quốc tế)</option><option value="eu">eu (Châu Âu)</option><option value="cn">cn (Trung Quốc)</option></select></div>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <button class="green" onclick="loginAndSyncSmartLife()">Đăng nhập &amp; Đồng bộ thiết bị Smart Life</button>
+      </div>
+      <div style="font-size:12px;color:#94a3b8;margin-top:6px">Mẹo: Nếu tài khoản Smart Life của bạn trước đây đăng nhập bằng nút Google/Apple, vào app Smart Life trên điện thoại -&gt; Tôi -&gt; Cài đặt -&gt; Tài khoản &amp; bảo mật -&gt; Đặt mật khẩu rồi đăng nhập ở đây.</div>
+    </div>
+    <div class="card">
+      <h2>Danh sách thiết bị Smart Life đã đồng bộ</h2>
       <div id="swList"></div>
-      <button onclick="saveCfg()" style="margin-top:10px">Lưu danh sách Device ID</button>
     </div>
   </div>
 
@@ -284,11 +297,7 @@ button.green{background:#16a34a}button.red{background:#dc2626}button.gray{backgr
       <input id="weatherCity" value="Huế">
       <label>Độ nhạy câu gọi "Bình Ơi" (0.15 - 0.45)</label>
       <input id="wakeThreshold" type="number" step="0.05" value="0.25">
-      <h2 style="margin-top:16px">Cấu hình SmartLife (Tuya Cloud)</h2>
-      <label>Region</label>
-      <select id="tuyaRegion"><option value="us">us (Mỹ)</option><option value="sg">sg (Singapore)</option><option value="eu">eu (Châu Âu)</option><option value="cn">cn (Trung Quốc)</option></select>
-      <label>Tuya Access ID</label><input id="tuyaAccessId">
-      <label>Tuya Access Secret</label><input id="tuyaAccessSecret" type="password">
+
       <button onclick="saveCfg()" style="margin-top:12px">Lưu toàn bộ cấu hình</button>
     </div>
   </div>
@@ -313,23 +322,25 @@ async function loadCfg(){
   document.getElementById('geminiModel').value = currentCfg.geminiModel || 'gemini-3.5-flash-lite';
   document.getElementById('weatherCity').value = currentCfg.weatherCity || 'Huế';
   document.getElementById('wakeThreshold').value = currentCfg.wakeThreshold || 0.25;
-  document.getElementById('tuyaRegion').value = currentCfg.tuyaRegion || 'us';
-  document.getElementById('tuyaAccessId').value = currentCfg.tuyaAccessId || '';
-  document.getElementById('tuyaAccessSecret').value = currentCfg.tuyaAccessSecret || '';
+  document.getElementById('smartLifeUser').value = currentCfg.smartLifeUser || '';
+  document.getElementById('smartLifePass').value = currentCfg.smartLifePass || '';
+  document.getElementById('smartLifeCountry').value = currentCfg.smartLifeCountry || '84';
+  document.getElementById('smartLifeRegion').value = currentCfg.smartLifeRegion || 'us';
 
   const box = document.getElementById('swList');
   box.innerHTML = '';
-  currentCfg.switches.forEach((sw, idx) => {
+  if(!currentCfg.switches.length){
+    box.innerHTML = '<div style="color:#94a3b8;font-size:13px">Chưa có thiết bị. Hãy đăng nhập tài khoản Smart Life ở trên rồi bấm Đồng bộ.</div>';
+  }
+  currentCfg.switches.forEach((sw) => {
     const d = document.createElement('div');
-    d.className = 'row';
+    d.className = 'track';
     const sp = document.createElement('span');
     sp.className = 'sw-name';
-    sp.textContent = sw.name + ' (' + sw.dpCode + ')';
-    const inp = document.createElement('input');
-    inp.style.flex = '1';
-    inp.id = 'dev_' + idx;
-    inp.placeholder = 'Điền Device ID';
-    inp.value = sw.deviceId || '';
+    sp.textContent = sw.name;
+    const btns = document.createElement('div');
+    btns.className = 'row';
+    btns.style.margin = '0';
     const bOn = document.createElement('button');
     bOn.className = 'green';
     bOn.textContent = 'Bật';
@@ -338,7 +349,8 @@ async function loadCfg(){
     bOff.className = 'red';
     bOff.textContent = 'Tắt';
     bOff.onclick = () => testSw(sw.name, 'off');
-    d.append(sp, inp, bOn, bOff);
+    btns.append(bOn, bOff);
+    d.append(sp, btns);
     box.appendChild(d);
   });
   renderAlarms(currentCfg.alarms || []);
@@ -368,10 +380,10 @@ async function saveCfg(){
   currentCfg.geminiModel = document.getElementById('geminiModel').value;
   currentCfg.weatherCity = document.getElementById('weatherCity').value;
   currentCfg.wakeThreshold = parseFloat(document.getElementById('wakeThreshold').value) || 0.25;
-  currentCfg.tuyaRegion = document.getElementById('tuyaRegion').value;
-  currentCfg.tuyaAccessId = document.getElementById('tuyaAccessId').value;
-  currentCfg.tuyaAccessSecret = document.getElementById('tuyaAccessSecret').value;
-  currentCfg.switches.forEach((sw, idx) => { sw.deviceId = document.getElementById('dev_' + idx).value; });
+  currentCfg.smartLifeUser = document.getElementById('smartLifeUser').value;
+  currentCfg.smartLifePass = document.getElementById('smartLifePass').value;
+  currentCfg.smartLifeCountry = document.getElementById('smartLifeCountry').value || '84';
+  currentCfg.smartLifeRegion = document.getElementById('smartLifeRegion').value;
   await fetch('/api/config', {method:'POST', body: JSON.stringify(currentCfg)});
   alert('Đã lưu cấu hình Bình Ơi V2 thành công!');
   loadCfg();
@@ -457,7 +469,12 @@ async function delAlarm(id){
   const j = await r.json();
   renderAlarms(j.alarms || []);
 }
-async function syncSmartLife(){
+async function loginAndSyncSmartLife(){
+  currentCfg.smartLifeUser = document.getElementById('smartLifeUser').value;
+  currentCfg.smartLifePass = document.getElementById('smartLifePass').value;
+  currentCfg.smartLifeCountry = document.getElementById('smartLifeCountry').value || '84';
+  currentCfg.smartLifeRegion = document.getElementById('smartLifeRegion').value;
+  await fetch('/api/config', {method:'POST', body: JSON.stringify(currentCfg)});
   const r = await fetch('/api/tuya/sync', {method:'POST', body:'{}'});
   const j = await r.json();
   alert(j.result || j.error);
