@@ -1,0 +1,46 @@
+name: Build Binh Oi R1 V2 APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          java-version: "17"
+          distribution: "temurin"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+      - name: Download Sherpa-ONNX AAR
+        run: |
+          mkdir -p app/libs
+          curl -fSL "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-2.0.3.aar" -o app/libs/sherpa-onnx.aar
+      - name: Download KWS Model and Keywords
+        run: |
+          pip install -q sentencepiece
+          mkdir -p tmp_kws app/src/main/assets/kws
+          curl -fSL "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2" -o tmp_kws/kws.tar.bz2
+          tar -xjf tmp_kws/kws.tar.bz2 -C tmp_kws
+          MODEL_DIR=$(find tmp_kws -maxdepth 1 -type d -name "sherpa-onnx-kws-*" | head -n 1)
+          cp "$MODEL_DIR"/encoder-*.int8.onnx app/src/main/assets/kws/encoder.onnx
+          cp "$MODEL_DIR"/decoder-*.onnx app/src/main/assets/kws/decoder.onnx
+          cp "$MODEL_DIR"/joiner-*.int8.onnx app/src/main/assets/kws/joiner.onnx
+          cp "$MODEL_DIR"/tokens.txt app/src/main/assets/kws/tokens.txt
+          cp "$MODEL_DIR"/bpe.model app/src/main/assets/kws/bpe.model
+          python3 scripts/make_keywords.py
+          rm -rf tmp_kws
+      - name: Build APK
+        run: |
+          gradle assembleDebug --no-daemon
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/BinhOi-R1-v2.0.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BinhOi-R1-V2-APK
+          path: dist/BinhOi-R1-v2.0.apk
